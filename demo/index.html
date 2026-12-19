@@ -1,0 +1,454 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>agent-face-state — demo</title>
+<style>
+  :root { --navy:#1F3A5F; --gold:#C9A24B; --ink:#10151d; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, -apple-system, sans-serif; background:#0d1420; color:#e8edf5; }
+  main { max-width: 880px; margin: 0 auto; padding: 28px 18px 48px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  h1 span { color: var(--gold); }
+  p.sub { margin: 0 0 20px; color:#9fb0c7; font-size: 14px; }
+  .stage { background: radial-gradient(circle at 50% 38%, #22385c, var(--navy) 62%, #16283f); border:1px solid #2c4568; border-radius: 18px; padding: 18px; text-align:center; }
+  svg { max-width: 340px; width: 100%; height: auto; }
+  .readout { display:flex; gap:10px; justify-content:center; flex-wrap:wrap; margin-top: 10px; font-size: 13px; }
+  .chip { background:#0d1420; border:1px solid #2c4568; border-radius: 999px; padding: 5px 12px; }
+  .chip b { color: var(--gold); font-weight: 600; }
+  section { margin-top: 22px; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .12em; color:#9fb0c7; margin: 0 0 8px; }
+  .row { display:flex; flex-wrap:wrap; gap:8px; }
+  button { appearance:none; border:1px solid #2c4568; background:#16233a; color:#e8edf5; border-radius: 10px; padding: 8px 14px; font-size: 14px; cursor: pointer; }
+  button:hover { border-color: var(--gold); }
+  button.active { background: var(--gold); color: var(--ink); border-color: var(--gold); font-weight: 600; }
+  button.agent { background: var(--gold); color: var(--ink); border-color: var(--gold); font-weight: 600; }
+  #log { background:#0a0f18; border:1px solid #22334f; border-radius: 12px; padding: 12px 14px; font: 12.5px/1.55 ui-monospace, Menlo, monospace; color:#a9e6b0; height: 132px; overflow:auto; white-space: pre-wrap; }
+  footer { margin-top: 26px; font-size: 13px; color:#9fb0c7; }
+  footer a { color: var(--gold); }
+</style>
+</head>
+<body>
+<main>
+  <h1>agent-face-state <span>demo</span></h1>
+  <p class="sub">One state machine — feelings × activities — driving a plain SVG face. No framework, no build step. Open this file and it runs.</p>
+
+  <div class="stage">
+    <svg id="face" viewBox="0 0 300 300" role="img" aria-label="Abstract agent face">
+      <circle id="pulse" cx="150" cy="150" r="104" fill="none" stroke="#C9A24B" stroke-width="2" opacity="0"/>
+      <circle id="ring" cx="150" cy="150" r="98" fill="#f4f7fb"/>
+      <g id="brows" stroke="#1F3A5F" stroke-width="7" stroke-linecap="round">
+        <line id="browL" x1="88" y1="118" x2="128" y2="118"/>
+        <line id="browR" x1="172" y1="118" x2="212" y2="118"/>
+      </g>
+      <g id="eyes">
+        <ellipse id="eyeL" cx="108" cy="148" rx="13" ry="13" fill="#1F3A5F"/>
+        <ellipse id="eyeR" cx="192" cy="148" rx="13" ry="13" fill="#1F3A5F"/>
+      </g>
+      <path id="mouth" fill="#1F3A5F" d=""/>
+      <g id="thinkDots" fill="#C9A24B" opacity="0">
+        <circle cx="238" cy="84" r="5"/><circle cx="254" cy="66" r="7"/><circle cx="272" cy="44" r="9"/>
+      </g>
+    </svg>
+    <div class="readout">
+      <span class="chip">feeling <b id="rFeeling">calm</b></span>
+      <span class="chip">activity <b id="rActivity">idle</b></span>
+      <span class="chip">PAD <b id="rPad">0.30 / -0.40 / 0.20</b></span>
+    </div>
+  </div>
+
+  <section>
+    <h2>Feelings</h2>
+    <div class="row" id="feelingBtns"></div>
+  </section>
+  <section>
+    <h2>Activities</h2>
+    <div class="row" id="activityBtns"></div>
+  </section>
+  <section>
+    <h2>Simulated agent</h2>
+    <div class="row"><button class="agent" id="agentBtn">Run agent script (calls set_face)</button></div>
+    <div id="log" style="margin-top:10px">Tool calls will appear here…</div>
+  </section>
+
+  <footer>
+    The expression layer is open source. The full character — voice, answers, booking, owner reports — is
+    <a href="https://getvoiceavatar.com">getvoiceavatar.com</a>, the character receptionist.
+  </footer>
+</main>
+
+<script>
+/**
+ * agent-face-state
+ *
+ * A tiny, zero-dependency, renderer-agnostic state machine for an AI agent's
+ * face. It tracks two independent axes:
+ *
+ *   - feeling  — where the agent is in PAD space (pleasure / arousal /
+ *                dominance, each -1..1), with named presets on top.
+ *   - activity — what the agent is doing right now: idle, listening,
+ *                thinking, speaking or working.
+ *
+ * Plus a gaze target a renderer can follow. The library owns state,
+ * transitions, timing and subscriptions. Rendering, voice and the agent's
+ * brain are yours.
+ *
+ * MIT — Copyright (c) 2026 Ihab Chenine
+ */
+
+const FEELINGS = Object.freeze({
+  neutral:  { pleasure:  0.0, arousal:  0.0, dominance:  0.0 },
+  calm:     { pleasure:  0.3, arousal: -0.4, dominance:  0.2 },
+  warm:     { pleasure:  0.6, arousal:  0.1, dominance:  0.3 },
+  curious:  { pleasure:  0.3, arousal:  0.5, dominance: -0.1 },
+  unsure:   { pleasure: -0.2, arousal:  0.3, dominance: -0.5 },
+  delighted: { pleasure:  0.9, arousal:  0.7, dominance:  0.5 },
+  startled: { pleasure: -0.1, arousal:  0.9, dominance: -0.4 },
+  deflated: { pleasure: -0.6, arousal: -0.5, dominance: -0.4 },
+});
+
+const ACTIVITIES = Object.freeze([
+  'idle',
+  'listening',
+  'thinking',
+  'speaking',
+  'working',
+]);
+
+const clamp = (v) => Math.max(-1, Math.min(1, Number(v) || 0));
+const easeInOut = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+
+function resolveFeeling(input) {
+  if (typeof input === 'string') {
+    const pad = FEELINGS[input];
+    if (!pad) throw new Error(`agent-face-state: unknown feeling "${input}"`);
+    return { name: input, pad: { ...pad } };
+  }
+  if (input && typeof input === 'object') {
+    const pad = {
+      pleasure: clamp(input.pleasure),
+      arousal: clamp(input.arousal),
+      dominance: clamp(input.dominance),
+    };
+    for (const [name, preset] of Object.entries(FEELINGS)) {
+      if (
+        Math.abs(preset.pleasure - pad.pleasure) < 0.01 &&
+        Math.abs(preset.arousal - pad.arousal) < 0.01 &&
+        Math.abs(preset.dominance - pad.dominance) < 0.01
+      ) {
+        return { name, pad };
+      }
+    }
+    return { name: 'custom', pad };
+  }
+  throw new Error('agent-face-state: feeling must be a preset name or a PAD object');
+}
+
+class AgentFace {
+  /**
+   * @param {object} [options]
+   * @param {string|object} [options.resting='calm'] feeling returned to after a hold expires
+   * @param {string} [options.activity='idle']
+   * @param {(state: object) => void} [options.onChange]
+   */
+  constructor(options = {}) {
+    const resting = resolveFeeling(options.resting ?? 'calm');
+    this._resting = resting;
+    this._feeling = { name: resting.name, pad: { ...resting.pad } };
+    this._activity = 'idle';
+    if (options.activity !== undefined) this.setActivity(options.activity);
+    this._gaze = { x: 0, y: 0 };
+    this._listeners = new Set();
+    if (typeof options.onChange === 'function') this._listeners.add(options.onChange);
+    this._anim = null; // { from, to, name, start, duration, holdUntil, phase }
+    this._timer = null;
+    this._holdTimer = null;
+  }
+
+  /** Current immutable snapshot: { feeling: {name, pad}, activity, gaze } */
+  get state() {
+    return {
+      feeling: { name: this._feeling.name, pad: { ...this._feeling.pad } },
+      activity: this._activity,
+      gaze: { ...this._gaze },
+    };
+  }
+
+  /** Subscribe to state changes. Returns an unsubscribe function. */
+  subscribe(fn) {
+    if (typeof fn !== 'function') throw new Error('agent-face-state: subscribe needs a function');
+    this._listeners.add(fn);
+    fn(this.state);
+    return () => this._listeners.delete(fn);
+  }
+
+  _emit() {
+    const snapshot = this.state;
+    for (const fn of this._listeners) fn(snapshot);
+  }
+
+  /**
+   * Set the feeling, easing from the current PAD position.
+   * @param {string|object} feeling preset name or { pleasure, arousal, dominance }
+   * @param {object} [opts]
+   * @param {number} [opts.over=600] transition duration in ms
+   * @param {number} [opts.hold=0] if > 0, stay this long (ms) then ease back to the resting feeling
+   */
+  setFeeling(feeling, opts = {}) {
+    const target = resolveFeeling(feeling);
+    const over = Math.max(0, opts.over ?? 600);
+    const hold = Math.max(0, opts.hold ?? 0);
+    this._clearTimers();
+    if (over === 0) {
+      this._feeling = target;
+      this._emit();
+      if (hold > 0) this._scheduleReturn(hold);
+      return this;
+    }
+    this._anim = {
+      from: { ...this._feeling.pad },
+      to: target.pad,
+      name: target.name,
+      start: Date.now(),
+      duration: over,
+      hold,
+    };
+    const step = () => {
+      const t = Math.min(1, (Date.now() - this._anim.start) / this._anim.duration);
+      const e = easeInOut(t);
+      this._feeling = {
+        name: t >= 1 ? this._anim.name : this._feeling.name,
+        pad: t >= 1
+          ? { ...this._anim.to }
+          : {
+              pleasure: this._anim.from.pleasure + (this._anim.to.pleasure - this._anim.from.pleasure) * e,
+              arousal: this._anim.from.arousal + (this._anim.to.arousal - this._anim.from.arousal) * e,
+              dominance: this._anim.from.dominance + (this._anim.to.dominance - this._anim.from.dominance) * e,
+            },
+      };
+      this._emit();
+      if (t < 1) {
+        this._timer = setTimeout(step, 16);
+        if (this._timer && typeof this._timer.unref === 'function') this._timer.unref();
+      } else {
+        const { hold } = this._anim;
+        this._anim = null;
+        if (hold > 0) this._scheduleReturn(hold);
+      }
+    };
+    step();
+    return this;
+  }
+
+  _scheduleReturn(hold) {
+    this._holdTimer = setTimeout(() => {
+      this._holdTimer = null;
+      // Return to resting mood with a gentle ease. setFeeling with a PAD
+      // object names the result by preset match; force the resting name.
+      const resting = this._resting;
+      this.setFeeling({ ...resting.pad }, { over: 600 });
+      if (this._anim) this._anim.name = resting.name;
+    }, hold);
+    if (this._holdTimer && typeof this._holdTimer.unref === 'function') this._holdTimer.unref();
+  }
+
+  _clearTimers() {
+    if (this._timer) { clearTimeout(this._timer); this._timer = null; }
+    if (this._holdTimer) { clearTimeout(this._holdTimer); this._holdTimer = null; }
+    this._anim = null;
+  }
+
+  /** Set the activity. Independent of feeling. */
+  setActivity(activity) {
+    if (!ACTIVITIES.includes(activity)) {
+      throw new Error(`agent-face-state: unknown activity "${activity}" (expected one of ${ACTIVITIES.join(', ')})`);
+    }
+    this._activity = activity;
+    this._emit();
+    return this;
+  }
+
+  /** Set a gaze target, each axis -1..1. Renderers ease toward it. */
+  setGaze(x, y) {
+    this._gaze = { x: clamp(x), y: clamp(y) };
+    this._emit();
+    return this;
+  }
+
+  /** Convenience: set feeling and/or activity (and timing) in one call. */
+  set({ feeling, activity, over, hold, gaze } = {}) {
+    if (activity !== undefined) this.setActivity(activity);
+    if (gaze) this.setGaze(gaze.x, gaze.y);
+    if (feeling !== undefined) this.setFeeling(feeling, { over, hold });
+    return this;
+  }
+
+  /** Stop any running transition/hold timers. */
+  destroy() {
+    this._clearTimers();
+    this._listeners.clear();
+  }
+}
+
+/** Factory shortcut: createFace({ resting: 'warm' }) */
+function createFace(options) {
+  return new AgentFace(options);
+}
+
+/**
+ * The agent-callable tool definition. Hand this to your LLM as a tool /
+ * function definition; when the model calls `set_face`, pass the arguments
+ * to applyToolCall(face, args).
+ */
+const FACE_TOOL = Object.freeze({
+  type: 'function',
+  function: {
+    name: 'set_face',
+    description:
+      "Set the agent's facial expression and current activity. Call this whenever your emotional tone or what you are doing changes, so the face the user sees matches. Feeling and activity are independent: pick the feeling that matches your tone and the activity that matches what you are doing.",
+    parameters: {
+      type: 'object',
+      properties: {
+        feeling: {
+          type: 'string',
+          enum: Object.keys(FEELINGS),
+          description: 'The emotion to show on the face.',
+        },
+        activity: {
+          type: 'string',
+          enum: [...ACTIVITIES],
+          description: 'What the agent is doing right now.',
+        },
+        over_ms: {
+          type: 'number',
+          description: 'How long the expression change should take, in milliseconds. Default 600.',
+        },
+        hold_ms: {
+          type: 'number',
+          description: 'If set, keep this feeling for this many milliseconds, then return to the resting mood.',
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+});
+
+const faceTool = FACE_TOOL;
+
+/** Apply a `set_face` tool call's arguments to a face instance. */
+function applyToolCall(face, args = {}) {
+  const { feeling, activity, over_ms, hold_ms } = args ?? {};
+  face.set({
+    feeling,
+    activity,
+    over: over_ms,
+    hold: hold_ms,
+  });
+  return face.state;
+}
+
+
+
+
+// ---- Demo wiring: any renderer can do exactly this. ----
+const face = createFace({ resting: 'calm' });
+const $ = (id) => document.getElementById(id);
+const mouth = $('mouth'), eyeL = $('eyeL'), eyeR = $('eyeR');
+const browL = $('browL'), browR = $('browR'), pulse = $('pulse'), dots = $('thinkDots');
+
+function markActive(container, name) {
+  for (const b of container.children) b.classList.toggle('active', b.dataset.name === name);
+}
+
+for (const name of Object.keys(FEELINGS)) {
+  const b = document.createElement('button');
+  b.textContent = name; b.dataset.name = name;
+  b.onclick = () => face.setFeeling(name, { over: 700 });
+  $('feelingBtns').appendChild(b);
+}
+for (const name of ACTIVITIES) {
+  const b = document.createElement('button');
+  b.textContent = name; b.dataset.name = name;
+  b.onclick = () => face.setActivity(name);
+  $('activityBtns').appendChild(b);
+}
+
+let current = face.state;
+face.subscribe((s) => {
+  current = s;
+  $('rFeeling').textContent = s.feeling.name;
+  $('rActivity').textContent = s.activity;
+  $('rPad').textContent = [s.feeling.pad.pleasure, s.feeling.pad.arousal, s.feeling.pad.dominance]
+    .map((v) => v.toFixed(2)).join(' / ');
+  markActive($('feelingBtns'), s.feeling.name);
+  markActive($('activityBtns'), s.activity);
+});
+
+// Render loop: draw from state every frame. The library owns the state;
+// this loop owns the pixels.
+function draw(now) {
+  const { pleasure: p, arousal: a, dominance: d } = current.feeling.pad;
+  const act = current.activity;
+  const t = now / 1000;
+
+  // Eyes: openness follows arousal; pupils follow gaze (and drift up while thinking).
+  const open = Math.max(2.5, 13 * (0.55 + 0.55 * (a + 1) / 2) - (act === 'thinking' ? 2 : 0));
+  const gx = current.gaze.x * 5, gy = current.gaze.y * 4 + (act === 'thinking' ? -3 : 0);
+  for (const [eye, cx] of [[eyeL, 108], [eyeR, 192]]) {
+    eye.setAttribute('cx', cx + gx); eye.setAttribute('cy', 148 + gy); eye.setAttribute('ry', open);
+  }
+  // Brows: dominance raises them flat, low dominance + high arousal angles them up in the middle.
+  const lift = -6 * d - 3 * a;
+  browL.setAttribute('y1', 118 + lift + 4 * Math.max(0, -d) ); browL.setAttribute('y2', 118 + lift - 4 * Math.max(0, -d));
+  browR.setAttribute('y1', 118 + lift - 4 * Math.max(0, -d)); browR.setAttribute('y2', 118 + lift + 4 * Math.max(0, -d));
+
+  // Mouth: width and curve follow pleasure; speaking adds a talking wobble.
+  const w = 34 + 14 * p;
+  const curve = 26 * p;
+  let openM = Math.max(0, (a - 0.2)) * 10;
+  if (act === 'speaking') openM = 6 + 5 * Math.abs(Math.sin(t * 9));
+  const cx = 150, cy = 205;
+  mouth.setAttribute('d',
+    `M ${cx - w} ${cy} Q ${cx} ${cy + curve + openM} ${cx + w} ${cy} Q ${cx} ${cy + curve - openM} ${cx - w} ${cy} Z`);
+
+  // Activity dressing.
+  pulse.setAttribute('opacity', act === 'listening' ? 0.35 + 0.3 * Math.sin(t * 4) : 0);
+  pulse.setAttribute('r', act === 'listening' ? 104 + 4 * Math.sin(t * 4) : 104);
+  dots.setAttribute('opacity', act === 'thinking' ? 0.5 + 0.5 * Math.sin(t * 3) : 0);
+  $('ring').setAttribute('stroke', act === 'working' ? '#C9A24B' : 'none');
+  $('ring').setAttribute('stroke-width', act === 'working' ? 3 + 1.5 * Math.sin(t * 6) : 0);
+
+  requestAnimationFrame(draw);
+}
+requestAnimationFrame(draw);
+
+// Face follows the pointer a little — gaze is part of the state.
+addEventListener('pointermove', (e) => {
+  face.setGaze((e.clientX / innerWidth) * 2 - 1, (e.clientY / innerHeight) * 2 - 1);
+});
+
+// Simulated agent: a scripted "LLM" calling the same set_face tool a real
+// model would call, via applyToolCall.
+const script = [
+  { feeling: 'warm',     activity: 'listening', note: 'A visitor arrived. Greet them warmly and listen.' },
+  { feeling: 'curious',  activity: 'thinking',  note: 'They asked about Saturday hours. Check the calendar…' },
+  { feeling: 'delighted', activity: 'speaking', note: 'Found a slot. Offer it, upbeat.' },
+  { feeling: 'unsure',   activity: 'speaking',  hold_ms: 2600, note: 'They hesitated on price. Show it, briefly, then settle back.' },
+  { feeling: 'calm',     activity: 'working',   note: 'Booking confirmed. Write the owner a summary.' },
+  { feeling: 'warm',     activity: 'idle',      note: 'Done. Back to resting, ready for the next visitor.' },
+];
+$('agentBtn').onclick = async () => {
+  const log = $('log'); log.textContent = '';
+  for (const step of script) {
+    const { note, ...args } = step;
+    log.textContent += `agent → set_face(${JSON.stringify(args)})\n  "${note}"\n`;
+    log.scrollTop = log.scrollHeight;
+    applyToolCall(face, args);
+    await new Promise((r) => setTimeout(r, 2400));
+  }
+  log.textContent += 'agent script complete.\n';
+};
+</script>
+</body>
+</html>
